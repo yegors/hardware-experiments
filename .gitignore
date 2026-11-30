@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+/projects/ghetto-gnc/.build/
+/projects/ghetto-gnc/.arduino-cli/
+/projects/ghetto-gnc/firmware/*/.theia/
+/projects/phaser-radar/Playground/*_cal_val.pkl
+/projects/phaser-radar/Playground/detections.json
+/projects/phaser-radar/Playground/tracks.json
+/projects/phaser-radar/Playground/enhanced_radar_data*.npy

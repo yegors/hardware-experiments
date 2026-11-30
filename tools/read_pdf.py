@@ -4,11 +4,10 @@ read_pdf.py — Simple tool to extract text and info from PDF datasheets.
 Usage:
     python read_pdf.py <pdf_path> [page_numbers]
 
-Examples:
-    python read_pdf.py ../docs/cn0566.pdf              # all pages
-    python read_pdf.py ../docs/ADAR1000.pdf 1-5         # pages 1 through 5
-    python read_pdf.py ../docs/ADAR1000.pdf 1,3,7       # specific pages
-    python read_pdf.py ../docs/cn0566.pdf 12             # single page
+Example from the repository root:
+    python tools/read_pdf.py references/phaser-radar/datasheets/cn0566.pdf 1-3
+
+Omit page_numbers for all pages, or use a selection such as 1,3,7.
 """
 
 import sys
