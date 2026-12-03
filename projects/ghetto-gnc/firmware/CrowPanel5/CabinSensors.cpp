@@ -159,11 +159,12 @@ void onSample(void*,sh2_SensorEvent_t* event){
   x=aircraft.x;y=aircraft.y;z=aircraft.z;w=aircraft.w;
   float k=2.f;
   // SH-2 world is east/north/up. Mount sensor +X forward, +Y left and +Z up.
-  float east=1-k*(y*y+z*z), north=k*(x*y+w*z), up=k*(x*z-w*y);
+  Rotation nose=aircraft.nose();
+  float east=nose.x, north=nose.y, up=nose.z;
   float bearing=fmodf(atan2f(east,north)*RAD_TO_DEG+360,360);
   if(mag){
     portENTER_CRITICAL(&imuLock);imu.magnetic=bearing;imu.magAt=now;
-    imu.magQuality=hypotf(east,north)>.03f ? v.status&3 : 0;portEXIT_CRITICAL(&imuLock);
+    imu.magQuality=v.status&3;imu.magHorizontal=hypotf(east,north)>.17f;portEXIT_CRITICAL(&imuLock);
   } else {
     noseHorizontalSq=east*east+north*north;
     upY=k*(y*z+w*x);

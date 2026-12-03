@@ -8,6 +8,7 @@
 #include "FlightModel.h"
 #include "CabinSensors.h"
 #include "PanelAlerts.h"
+#include "AirInstruments.h"
 #include <Preferences.h>
 
 constexpr int W=800, H=480, CX=400, CY=210;
@@ -23,6 +24,10 @@ FlightModel flight;
 CabinImu cabin;
 CabinPressure pressure;
 CabinLight light;
+PressureTrend verticalSpeed;
+HeadingSolution cabinHeading;
+float localFieldBearing=NAN;
+constexpr int altX=695,altWidth=98,baroY=68,baroHeight=34;
 bool live=true;
 enum Page { Instrument, Settings, Direct, Altimeter };
 Page page=Instrument;
@@ -118,6 +123,17 @@ void alertRow(int y,const String& title,bool warning,bool advisory=false){
   textAt(CX,y+25,title,ink,bold,true);
 }
 String heading(float v) { char b[5]; snprintf(b,sizeof(b),"%03d",((int)lroundf(v)%360+360)%360); return String(b); }
+void updateAirInstruments(){
+  if(freshSample(pressure.at,500))verticalSpeed.add(pressure.at,pressure.altitudeFt);
+  else verticalSpeed.reset();
+  bool pose=freshSample(cabin.poseAt,500);
+  bool freshField=freshSample(cabin.fieldAt,500);
+  bool disturbed=freshField && !plausibleField(cabin.field);
+  localFieldBearing=pose && freshField?fieldBearing(cabin.rawPose,mount.correction(),cabin.field):NAN;
+  float fused=!disturbed && freshSample(cabin.magAt,500) && cabin.magHorizontal?cabin.magnetic:NAN;
+  cabinHeading=resolveHeading(fused,cabin.magQuality,disturbed?NAN:localFieldBearing,cabin.fieldQuality,
+    pose && fabsf(cabin.pitch)<80?cabin.yaw:NAN);
+}
 String signedValue(float v,int digits) {return (v>=0?String("+"):String(""))+String(v,digits);}
 uint16_t rgb(int r,int g,int b) { return ((r&248)<<8)|((g&252)<<3)|(b>>3); }
 void attitude(float bank,float pitch,float viewHeading,float cameraHeight,float eastM,float northM) {
@@ -173,14 +189,19 @@ void attitude(float bank,float pitch,float viewHeading,float cameraHeight,float 
   screen.fillCircle(CX,CY,5,amber);
 }
 void tape(bool speed, float value, bool valid) {
-  int x=speed?7:695, y=68, w=98, mid=203,step=speed?10:100;
+  int x=speed?7:altX, y=baroY, w=altWidth, mid=203,step=speed?10:100;
   screen.fillRect(x,y,w,252,slate);
-  textAt(x+8,y+19,speed?"IAS  KT":"ALT  FT",ice);
+  if(speed)textAt(x+8,y+19,"IAS  KT",ice);
+  else{
+    screen.fillRoundRect(x,y,w,baroHeight,5,0x1249);
+    screen.drawRoundRect(x,y,w,baroHeight,5,ice);
+    textAt(x+w/2,y+23,baroText(baroSetting),ice,false,true);
+  }
   if(!valid) {textAt(x+w/2,mid+7,"INOP",amber,true,true);return;}
   int base=(int)floorf(value/step)*step;
   for(int i=base-6*step;i<=base+6*step;i+=step) {
     int py=mid+lroundf((value-i)*33/step);
-    if(py<100||py>305||(speed&&i<0))continue;
+    if(py<(speed?100:114)||py>305||(speed&&i<0))continue;
     screen.drawFastHLine(speed?x+w-12:x,py,12,muted);
     if(abs(py-mid)>24)textAt(x+w/2,py+5,String(i),muted,false,true);
   }
@@ -191,11 +212,24 @@ void tape(bool speed, float value, bool valid) {
   }
   screen.fillRect(x+3,mid-15,w-6,34,dark);textAt(x+w/2,mid+9,String(lroundf(value)),white,true,true);
 }
+void drawVerticalSpeed(float rate){
+  int mid=altX+altWidth/2;
+  screen.fillRect(altX,322,altWidth,42,dark);
+  textAt(mid,336,"V/S  FPM",muted,false,true);
+  if(!isfinite(rate)){textAt(mid,358,"INOP",amber,false,true);return;}
+  int rounded=lroundf(rate/50)*50;
+  int x=altX+12;
+  if(rounded){
+    bool climb=rounded>0;int tip=climb?343:358,base=climb?350:351;
+    screen.drawFastVLine(x,345,12,ice);
+    screen.fillTriangle(x,tip,x-4,base,x+4,base,ice);
+  }else screen.drawFastHLine(x-4,351,9,muted);
+  textAt(mid+6,359,String(abs(rounded)),white,abs(rounded)<10000,true);
+}
 void instrument() {
   bool pose=freshSample(cabin.poseAt,500);
-  bool compass=freshSample(cabin.magAt,500) && cabin.magQuality>=2;
-  bool hasHeading=!live || compass || pose;
-  float bearing=live?(compass?cabin.magnetic:fmodf(cabin.yaw+360,360)):flight.heading;
+  bool hasHeading=!live || isfinite(cabinHeading.degrees);
+  float bearing=live?(hasHeading?cabinHeading.degrees:0):flight.heading;
   if(!live)attitude(flight.bank,flight.pitch,bearing,flight.height,flight.east,flight.north);
   else if(pose)attitude(cabin.bank,cabin.pitch,bearing,198,0,0);
   else {screen.fillRect(0,0,W,405,dark);textAt(CX,CY,"ATT  INOP",amber,true,true);}
@@ -210,7 +244,7 @@ void instrument() {
     if(t%10==0 && abs(x-CX)>73)textAt(x,26,heading(t),muted,false,true);
   }
   textAt(CX,27,hasHeading?heading(hd):"INOP",hasHeading?white:amber,true,true);
-  if(live && hasHeading)textAt(CX+25,26,compass?"M":"REL",compass?ice:amber);
+  if(live && hasHeading)textAt(CX+25,26,cabinHeading.label(),cabinHeading.source==NorthRef::Magnetic?ice:amber);
   screen.fillTriangle(CX-5,37,CX+5,37,CX,43,ice);
   screen.fillRoundRect(736,-12,78,60,13,slate);
   // A solid toothed ring remains readable at panel resolution.
@@ -224,8 +258,7 @@ void instrument() {
     lastX=x;lastY=y;
   }
   screen.fillCircle(770,23,6,slate);
-  screen.fillRoundRect(665,320,128,43,7,slate);
-  textAt(729,347,baroText(baroSetting)+" inHg",ice,false,true);
+  drawVerticalSpeed(live?verticalSpeed.fpm:air?flight.vertical*60/flight.foot:NAN);
   screen.fillRoundRect(665,366,128,36,6,dark);textAt(672,390,"AGL",ice);
   textAt(750,390,!live && air?String(lroundf(flight.height/flight.foot))+" ft":"INOP",!live && air?white:amber,false,true);
   bool hasTurn=!live || (freshSample(cabin.turnAt,200) && freshSample(cabin.poseAt,200));
@@ -337,7 +370,7 @@ void touchEvent(int x,int y,bool first) {
   if(page!=Instrument)return;
   if(first){
     if(y<55 && x>729){targetCount=0;page=Settings;return;}
-    if(x>=665 && x<793 && y>=320 && y<363){baroReturn=Instrument;draftBaro=baroSetting;page=Altimeter;return;}
+    if(x>=altX && x<altX+altWidth && y>=baroY-8 && y<baroY+baroHeight+4){baroReturn=Instrument;draftBaro=baroSetting;page=Altimeter;return;}
     if(live)return;
     if(y>405 && x>700){page=Direct;replaceValue=true;return;}
     dragging=x>110&&x<680&&y>55&&y<390;
@@ -378,6 +411,7 @@ void setup(){
 }
 void loop(){
   cabin=readCabinImu();pressure=pollCabinPressure();light=pollCabinLight();
+  updateAirInstruments();
   pollTouch();
   uint32_t now=millis();float dt=fminf(.15f,(now-previousTime)*.001f);previousTime=now;
   if(!live && !paused){while(dt>.02f){flight.step(.02f);dt-=.02f;}flight.step(dt);}
@@ -452,11 +486,14 @@ void loop(){
   }
   static uint32_t statusTime;
   if(now-statusTime>=3000){statusTime=now;
-    if(live)Serial.printf("GNC5 SENSORS frame=%u touch=%02x BNO085=%s roll=%.1f pitch=%.1f BMP580=%s hPa=%.2f PA_ft=%.0f VEML7700=%s ALS=%u total_g=%.2f turn_dps=%.2f inHg=%.2f ALT_ft=%.0f\n",frames,gt,
+    if(live)Serial.printf("GNC5 SENSORS frame=%u touch=%02x BNO085=%s roll=%.1f pitch=%.1f BMP580=%s hPa=%.2f PA_ft=%.0f VEML7700=%s ALS=%u total_g=%.2f turn_dps=%.2f inHg=%.2f ALT_ft=%.0f VSI_fpm=%.0f HDG=%s %.1f field_deg=%.1f field_q=%d rot_q=%d fused_deg=%.1f disagree=%d front_set=%d edge=%d\n",frames,gt,
       freshSample(cabin.poseAt,500)?"OK":"MISSING",cabin.bank,cabin.pitch,freshSample(pressure.at,1200)?"OK":"MISSING",pressure.hPa,pressure.altitudeFt,
       freshSample(light.at,1000)?"OK":"MISSING",light.counts,
       freshSample(cabin.accelAt,500)?cabin.totalG:NAN,freshSample(cabin.turnAt,200)?cabin.turnRate:NAN,
-      baroSetting*.01f,freshSample(pressure.at,1200)?pressure.altitudeFt+baroOffsetFt:NAN);
+      baroSetting*.01f,freshSample(pressure.at,1200)?pressure.altitudeFt+baroOffsetFt:NAN,
+      verticalSpeed.fpm,cabinHeading.label(),cabinHeading.degrees,cabinHeading.fieldDegrees,
+      freshSample(cabin.fieldAt,500)?int(cabin.fieldQuality):-1,freshSample(cabin.magAt,500)?int(cabin.magQuality):-1,
+      freshSample(cabin.magAt,500) && cabin.magHorizontal?cabin.magnetic:NAN,cabinHeading.disagreement,mount.front,mount.edge);
     else Serial.printf("GNC5 SIM frame=%u touch=%02x presses=%u page=%d bank=%.1f pitch=%.1f IAS=%.1f AGL=%.0f\n",frames,gt,touches,page,flight.bank,flight.pitch,flight.ias,flight.height/flight.foot);}
   delay(3);
 }

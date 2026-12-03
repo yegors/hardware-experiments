@@ -4,6 +4,55 @@ Ghetto GNC is an experimental flight display for bench testing. An ESP32 and BNO
 
 ## Bench hardware
 
+The ERDI LR1200E2 and its original six-wire cable are on hand. Verify continuity from the keyed connector to each loose lead before applying power.
+
+Both Elecrow touch displays arrived. The 5-inch panel firmware supports direct cabin sensors and a standalone touchscreen simulator. The Windows visualizer also previews both display sizes.
+
+| Panel on hand | SKU | Resolution |
+| --- | --- | --- |
+| CrowPanel 3.5-inch ESP32 HMI, SPI TFT | DIS05035H | 480 × 320 |
+| CrowPanel Advanced 5-inch ESP32-P4, IPS | DHE04005D | 800 × 480 |
+
+### 5-inch CrowPanel cabin wiring and simulator
+
+Use the [photo wiring guide](CrowPanel5-cabin-sensor-wiring.svg) with USB and battery disconnected. Remove the old ESP32 SPI wiring. With the rear facing you and USB sockets on the right, set the selector to UART1. The UART1 cable connects RX1 to BNO085 SDA, TX1 to SCL, 3V3 to VIN and GND to GND. Connect the IMU's own 3Vo to P1 with a short jumper and leave P0 open. Fit the breakout with +X forward and +Z up. The neighboring I2C1 port connects 3V3, GND, SDA and SCL to the BMP580's VIN, GND, SDA and SCL. An optional QT hub can sit between that cable and the BMP580. Keep the UART-configured IMU off the QT chain. [Elecrow connector reference](https://elecrow.com/wiki/CrowPanel_Advanced_5inch_ESP32-P4_HMI_AI_Display_800x480_IPS_Touch_Screen_with_WiFi_6.html) · [Adafruit IMU mode and pin functions](https://learn.adafruit.com/adafruit-9-dof-orientation-imu-fusion-breakout-bno085/pinouts) · [Adafruit BMP580 pin functions](https://learn.adafruit.com/adafruit-bmp580-bmp581-and-bmp585-temperature-and-pressure-sensor/pinouts)
+
+The compact cabin installation uses the spare screen cable on I2C1 and a QT lead between the BMP580 and VEML7700. Both sensors share power and the I²C bus. The hub is optional.
+
+Power the DHE04005D over its UART0 USB-C port. The firmware starts in cabin sensor mode. Roll and pitch follow the IMU axes above. The heading ribbon shows M for a fresh magnetic rotation vector of medium or high quality. EST indicates a provisional magnetic bearing from a low-quality rotation report or a tilt-compensated usable field reading. REL is yaw since the current reference was set. Sensors → Compass shows a nose-up magnetic north pointer, the source and both quality scores. N points toward magnetic north. When the heading lacks a usable north reference, F shows the horizontal local field direction for diagnosis, including when its strength is outside the accepted range. TURN averages the gyro-derived heading rate over the last second. Left and right ticks mark 3°/s. The indication blanks near vertical pitch or when the gyro or attitude goes stale. TOTAL G measures the magnitude of three-axis specific force, including gravity at rest. It is unsigned and reads about 1 g at rest at any tilt.
+
+Tap the cyan barometric setting at the top of the altitude tape to edit the altimeter setting in steps of 0.01 or 0.10 inHg. **Set** applies the value; **Cancel** keeps the previous setting. **STD 29.92** selects standard pressure in the editor. The panel starts at 29.92 inHg on each boot. The V/S readout below the tape shows climb or descent in ft/min, rounded to 50 ft/min. In cabin mode it fits a slope to the most recent three seconds of pressure altitude. A missing feed or a new sample window shows INOP. The barometric setting adjusts indicated altitude independently of vertical speed and AGL. Settings shows measured pressure in hPa and ambient light in raw ALS counts. A missing instrument feed shows INOP.
+
+Open the gear to access the 5-inch panel settings.
+
+| Tab | Controls and readings |
+| --- | --- |
+| Display | Active DA40 NG profile, saved backlight brightness and the inHg altimeter editor |
+| Alignment | Hold level and tap **Set wings level**. Tap **Identify nose**, raise one edge at least 15°, then lower it back to level. The panel saves both mounting references and re-zeros relative yaw. |
+| Sensors | Motion vectors in sensor axes, BMP580 pressure and temperature, pressure altitude, VEML7700 counts, magnetic field and calibration quality. **USB CSV** adds timestamped sensor rows to the serial stream. Save compass calibration when both quality readings reach 2/3. |
+| Equipment | Live cabin feed status, planned navigation and pod feeds, and optional auxiliary hardware |
+| Simulator | Select the simulator or cabin sensors, pause motion, toggle simulated air data and GPS, level the wings or restart at 650 or 5,000 ft AGL |
+
+In the simulator, drag the horizon left/right for bank or up/down for pitch. Release to hold. Tap the aircraft symbol to level. **D >** opens the latitude/longitude keypad. Use **Settings → Simulator → Cabin sensors → Done** to return to live data. Bank and pitch alerts use fresh attitude in cabin mode. Stall, speed, AGL closure and descending-height callouts currently use simulated air data. The pressure altimeter is independent of AGL.
+
+The [panel sketch](firmware/CrowPanel5/CrowPanel5.ino) uses the V1.0 board family's parallel RGB pin map, GT911 touch controller and STC8 backlight control. See [Elecrow’s board examples](https://github.com/Elecrow-RD/-CrowPanel-Advanced-5inch-ESP32-P4-HMI-AI-Display-800x480-IPS-Touch-Screen/tree/master/example/V1.0/Arduino_Code_5inch). With the Arduino CLI and cache environment set as below, run this from the project directory to rebuild and install on the verified port:
+
+```powershell
+& $cli compile --profile crowpanel5 --upload --port COM8 --build-path .build/CrowPanel5 firmware/CrowPanel5
+```
+
+At 115200 baud the panel emits a status line every three seconds with live sensor readings or simulated flight state. Send `i` for an I²C scan. A single `?` requests a 200 × 120 RGB565 little-endian thumbnail of the current framebuffer. Send `!` for a native 800 × 480 capture. After the text header, each pair of little-endian 16-bit words gives a pixel count and RGB565 color. Runs end at row boundaries. The factory flash backup for this unit is in the local ignored build directory at `.build/CrowPanel5-factory-80f1b2d992bd.bin`. Its SHA-256 is `c2f3dfb15a546ce176088f2c129fa463385b159ec1f45e353d0a8d114f398163`.
+
+### Two-board bench layout
+
+The [system overview](Ghetto-GNC-system-overview.svg), [64-row cabin board](Ghetto-GNC-system-main.svg), and [30-row sensor pod](Ghetto-GNC-system-pod.svg) show exact jumper holes. Teal identifies the current build and amber shows later connections. The main ESP32, SPI IMU and supply strips keep their previous positions. For a migration from the two-full-size-board drawing, unplug USB and the pod supply before moving headers and their attached jumpers. Main hub rows 34–37 move to 31–34, INA260 rows 40–43 to 36–39, GPS and panel start at 41, and the pod link starts at 46. If you populated the older single-board laser option, remove its harness, external supply connections and four jumpers (B6–A49, B7–A50, D29–A52 and C34–A53) before reusing those strips.
+
+The pod ESP32 occupies A1–A15 and I1–I15. Keep row 18 clear for board-edge access. Four leads connect the ported BMP585 to B19–B22. Its pressure port and the Matek tubing can sit beside the board. The external laser connects by its six-position JST-SUR cable, with five leads terminated at G19–G23 and pin 3 insulated. Bring regulated 5 V to J20 and its return to J19. The Matek cable uses G25–G28. Keep the Matek data lines isolated while checking the interface voltage. The diagram gives connections for direct 3.3 V logic and for a level shifter. Main rows 50–64 and pod rows 29–30 remain available.
+
+For the short bench UART cable, connect main B46 to pod B25, pod B24 to main B47, and main B48 to pod B26 for the common reference. Each end reserves its fourth contact for a local adapter supply. For a longer run choose full-duplex differential adapters and size the power feed for the cable length and loads. The two BMP sensors can retain their default addresses on separate I²C buses. The cabin BMP580 measures local pressure and the pod BMP585 samples the static line. The existing SPI sketch implements the IMU. The pod layout and telemetry link still need bench testing and firmware integration.
+
+### Original UART-RVC setup
+
 Use one ELEGOO ESP-WROOM-32 development board and an Adafruit BNO085 breakout. Wire them with USB disconnected. On the breakout, pulling `P0` high at power-up selects UART-RVC, and the pad marked `SDA` becomes the serial output. Leave `P1` and `SCL` disconnected. [Adafruit UART-RVC guide](https://learn.adafruit.com/adafruit-9-dof-orientation-imu-fusion-breakout-bno085/uart-rvc-for-arduino)
 
 | BNO085 | ELEGOO ESP32 |
@@ -168,7 +217,7 @@ The sketch implements `range × cos(roll) × cos(pitch)` for a beam aligned with
 ## Integration notes
 
 - Bring up the ERDI rangefinder on the bench after confirming the exact connector pinout and UART signal levels. Capture raw range frames and verify how the module reports invalid returns.
-- The earlier discussion identified the 3.5-inch DIS05035H and 5-inch ESP32-P4 DHE04005D as the ordered display targets. Confirm the board revisions and run each vendor display example before adding sensors. Select the display firmware toolchain at that point.
+- Record the PCB revision of each CrowPanel and verify display and touch over USB before integrating the sensor telemetry.
 - Track laser range and barometric altitude as separate readings. The ordered barometer is the Bosch BMP585.
 - Log timestamped range, attitude, and validity before adding a live readout. Measure the assembled load at actual display brightness before sizing a battery. Record enclosure and harness dimensions after the hardware is available.
 

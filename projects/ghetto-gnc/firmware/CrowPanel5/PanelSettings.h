@@ -45,17 +45,32 @@ void observeGesture(){
     gesture=Idle;alignmentNote="IMU feed lost. Restart nose alignment.";return;
   }
   float delta[]={cabin.pitch-startElevation[0],lateralElevation()-startElevation[1]};
-  int axis=fabsf(delta[1])>fabsf(delta[0]);
   if(gesture==Raise){
-    float lift=fabsf(delta[axis]);
-    if(lift<15)return;
-    if(fabsf(delta[1-axis])>lift*.55f){alignmentNote="Lift one edge squarely, then return to level.";return;}
-    frontCandidate=axis+(delta[axis]<0?2:0);
+    if(fmaxf(fabsf(delta[0]),fabsf(delta[1]))<15)return;
+    frontCandidate=Mount::liftedEdge(delta[0],delta[1]);
+    if(frontCandidate<0){alignmentNote="Lift one edge squarely, then return to level.";return;}
     gesture=Lower;alignmentNote="Lower the same edge back to level.";
   }else if(fabsf(delta[0])<=4 && fabsf(delta[1])<=4){
     mount.edge=(mount.edge+frontCandidate)%4;mount.front=1;
     gesture=Idle;alignmentNote="Nose direction saved. Relative yaw zeroed.";storeMount();
   }
+}
+void northPointer(float bearing,uint16_t color,bool fieldOnly){
+  constexpr int cx=131,cy=274,r=59;
+  textAt(cx,201,"NOSE",muted,false,true);
+  screen.drawCircle(cx,cy,r,panelLine);
+  for(int i=0;i<12;i++){
+    float a=i*PI/6,s=sinf(a),c=cosf(a);
+    screen.drawLine(cx+(r-5)*s,cy-(r-5)*c,cx+r*s,cy-r*c,muted);
+  }
+  screen.fillTriangle(cx-4,207,cx+4,207,cx,214,white);
+  if(!isfinite(bearing)){textAt(cx,cy+6,"No north",amber,false,true);return;}
+  float a=-bearing*DEG_TO_RAD,s=sinf(a),c=cosf(a);
+  int tipX=cx+36*s,tipY=cy-36*c;
+  screen.drawLine(cx-22*s,cy+22*c,tipX,tipY,color);
+  screen.fillTriangle(tipX,tipY,cx+17*s-6*c,cy-17*c-6*s,cx+17*s+6*c,cy-17*c+6*s,color);
+  screen.fillCircle(cx,cy,3,white);
+  textAt(cx+47*s,cy-47*c+5,fieldOnly?"F":"N",color,false,true);
 }
 void settings(){
   targetCount=0;
@@ -121,15 +136,30 @@ void settings(){
       dataRow(28,414,"ALS output",lit?String(light.counts)+" counts":"No feed");
     }else{
       bool field=freshSample(cabin.fieldAt,500),rot=freshSample(cabin.magAt,500);
-      sectionLabel(28,215,"BNO085  /  MAGNETOMETER");
-      dataRow(28,255,"XYZ   /   uT",xyz(cabin.field,cabin.fieldAt,1));
-      dataRow(28,296,"Field quality",field?String(cabin.fieldQuality)+" / 3":"No feed");
-      dataRow(405,296,"Rotation",rot?String(cabin.magQuality)+" / 3":"No feed");
-      divider(319);
-      textAt(28,352,"Slowly rotate through all three axes, away from nearby metal.",white);
+      bool magnetic=cabinHeading.source==NorthRef::Magnetic;
+      bool estimate=cabinHeading.source==NorthRef::Estimate;
+      bool fieldOnly=!magnetic && !estimate && isfinite(localFieldBearing);
+      float north=fieldOnly?localFieldBearing:cabinHeading.source==NorthRef::Relative?NAN:cabinHeading.degrees;
+      northPointer(north,magnetic?ice:amber,fieldOnly);
+      sectionLabel(254,211,"MAGNETIC NORTH");
+      if(field)textAt(615,211,String(hypotf(hypotf(cabin.field[0],cabin.field[1]),cabin.field[2]),1)+" uT",muted);
+      String northText=isfinite(north)?heading(north)+" M":"No bearing";
+      if(estimate)northText+="   /   Estimated";
+      if(fieldOnly)northText=plausibleField(cabin.field)?"Uncalibrated   /   F = field":"Field out of range   /   F = field";
+      if(cabinHeading.disagreement)northText="Bearings disagree   /   F = field";
+      textAt(254,245,northText,magnetic?white:amber,true);
+      dataRow(254,278,"XYZ / uT",xyz(cabin.field,cabin.fieldAt,1));
+      textAt(254,310,"Field  "+(field?String(cabin.fieldQuality)+"/3":String("--"))+
+        "      Rotation  "+(rot?String(cabin.magQuality)+"/3":String("--"))+"      Ribbon  "+cabinHeading.label(),muted);
+      const char* edges[]={"+X","+Y","-X","-Y"};
+      textAt(254,334,String("Nose ")+edges[mount.edge]+(mount.front?" (set)":" (default)")+
+        "     Fused "+(rot && cabin.magHorizontal?heading(cabin.magnetic):String("--"))+
+        "     Field "+(isfinite(localFieldBearing)?heading(localFieldBearing):String("--")),muted);
+      divider(346);
+      textAt(28,373,"Turn through all three axes to calibrate. Compare with magnetic north.",white);
       const char* status=cabin.compassSave==2?"IMU confirmed save":cabin.compassSave<0?"Save failed":cabin.compassSave==1?"Saving...":"Both qualities must reach 2/3.";
-      textAt(28,418,status,muted);
-      settingKey(460,384,314,60,"Save compass calibration",SaveCompass,false,field && rot && cabin.magQuality>=2 && cabin.fieldQuality>=2 && cabin.compassSave!=1);
+      textAt(28,418,cabinHeading.disagreement?"Resolve bearing disagreement before saving.":status,muted);
+      settingKey(460,384,314,60,"Save compass calibration",SaveCompass,false,magnetic && field && rot && cabin.fieldQuality>=2 && cabin.compassSave!=1);
     }
   }else if(tab==EquipmentTab){
     settingKey(24,130,213,44,"Flight system",FlightEquipment,!showAux);

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="560" viewBox="0 0 1320 560"><title>Ghetto GNC bench system architecture</title>
+<rect x="0" y="0" width="1320" height="560" rx="9" fill="#f0f5f4" stroke="none"/>
+<text x="28" y="43" font-size="33" font-family="Arial, sans-serif" font-weight="bold" fill="#183743">Ghetto GNC  /  System layout</text>
+<text x="29" y="72" font-size="18" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Teal: hardware on hand      •      Amber: reserved connections, pending parts or later integration</text>
+<rect x="18" y="96" width="537" height="431" rx="9" fill="white" stroke="#c4d5d4"/>
+<rect x="766" y="96" width="536" height="431" rx="9" fill="white" stroke="#c4d5d4"/>
+<text x="37" y="131" font-size="24" font-family="Arial, sans-serif" font-weight="bold" fill="#183743">Cabin  /  64-row main board</text>
+<text x="786" y="131" font-size="24" font-family="Arial, sans-serif" font-weight="bold" fill="#183743">Sensor pod  /  30-row board</text>
+<rect x="37" y="151" width="491" height="51" rx="9" fill="#e3f3ed" stroke="none"/>
+<text x="49" y="171" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#097469">ESP32 + BNO085</text>
+<text x="49" y="192" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Attitude and heading over the existing SPI wiring</text>
+<rect x="37" y="211" width="491" height="51" rx="9" fill="#e3f3ed" stroke="none"/>
+<text x="49" y="231" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#097469">QT hub + BMP580 + SHT41 + VEML7700 + ADS1115</text>
+<text x="49" y="252" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Cabin pressure, temperature/humidity, ambient light, analog inputs</text>
+<rect x="37" y="271" width="491" height="51" rx="9" fill="#e3f3ed" stroke="none"/>
+<text x="49" y="291" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#097469">INA260</text>
+<text x="49" y="312" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Bench power measurement via screw terminals</text>
+<rect x="37" y="331" width="491" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="49" y="351" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">GPS bay · main UART2</text>
+<text x="49" y="372" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">GEPRC M10 Nano first; NEO-F10N + ANN-MB5 upgrade</text>
+<rect x="37" y="391" width="491" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="49" y="411" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">Displays · one telemetry feed</text>
+<text x="49" y="432" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">USB to Windows now; reserve a receive input on either CrowPanel</text>
+<text x="38" y="483" font-size="16" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Reserve rows 50–64 and hub port 5.</text>
+<rect x="786" y="151" width="490" height="51" rx="9" fill="#e3f3ed" stroke="none"/>
+<text x="798" y="171" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#097469">Second ESP32 + BMP585</text>
+<text x="798" y="192" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Local I²C; pressure port for the pod static line</text>
+<rect x="786" y="211" width="490" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="798" y="231" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">ERDI LR1200E2 · pod UART2</text>
+<text x="798" y="252" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Off-board laser → SUR pigtail → pod G19–G23</text>
+<rect x="786" y="271" width="490" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="798" y="291" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">Matek ASPD-4525 · local I²C</text>
+<text x="798" y="312" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Pitot total and static pressure feed the differential sensor</text>
+<rect x="786" y="331" width="490" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="798" y="351" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">Static pressure branch</text>
+<text x="798" y="372" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Feeds the BMP585 and the static side of the Matek</text>
+<rect x="786" y="391" width="490" height="51" rx="9" fill="#fbf1df" stroke="none"/>
+<text x="798" y="411" font-size="16" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">External sensor power</text>
+<text x="798" y="432" font-size="14" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Regulated 5 V for laser and Matek; enable and ESP32 logic at 3.3 V</text>
+<text x="786" y="483" font-size="16" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Reserve rows 29–30. Tubing and sensor bodies stay alongside.</text>
+<path d="M554 247 L765 247" stroke="#8b591f" stroke-width="3" fill="none"/>
+<rect x="566" y="190" width="187" height="112" rx="9" fill="#faf4e8" stroke="#d7c49c"/>
+<text x="580" y="215" font-size="18" font-family="Arial, sans-serif" font-weight="bold" fill="#8b591f">Pod telemetry</text>
+<text x="580" y="241" font-size="15" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Short UART on bench</text>
+<text x="580" y="266" font-size="15" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">RS-422 pair each way</text>
+<text x="580" y="286" font-size="15" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">for the longer run</text>
+<text x="580" y="332" font-size="16" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Link headers</text>
+<text x="580" y="355" font-size="16" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Main B46–B49</text>
+<text x="580" y="378" font-size="16" font-family="Arial, sans-serif" font-weight="normal" fill="#183743">Pod B24–B27</text>
+</svg>

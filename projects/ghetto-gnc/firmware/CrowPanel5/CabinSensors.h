@@ -6,6 +6,7 @@ struct CabinImu {
   float bank=0, pitch=0, yaw=0, magnetic=0, totalG=0, turnRate=0;
   uint32_t poseAt=0, magAt=0, accelAt=0, turnAt=0;
   uint8_t magQuality=0;
+  bool magHorizontal=false;
   Rotation rawPose;
   float accel[3]{}, gyro[3]{}, field[3]{};
   uint32_t gyroAt=0,fieldAt=0;
