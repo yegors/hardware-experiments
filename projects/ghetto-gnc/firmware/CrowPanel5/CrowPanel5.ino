@@ -7,6 +7,8 @@
 #include <esp_lcd_panel_ops.h>
 #include "FlightModel.h"
 #include "CabinSensors.h"
+#include "PanelAlerts.h"
+#include <Preferences.h>
 
 constexpr int W=800, H=480, CX=400, CY=210;
 constexpr uint16_t white=0xf7be, ice=0x771e, slate=0x19a6, dark=0x08e4, muted=0x9db8, amber=0xfe29, danger=0xf989, green=0x6ef4, magenta=0xfa7e;
@@ -24,6 +26,18 @@ CabinLight light;
 bool live=true;
 enum Page { Instrument, Settings, Direct, Altimeter };
 Page page=Instrument;
+Page baroReturn=Instrument;
+enum Tab { DisplayTab, AlignmentTab, SensorsTab, EquipmentTab, SimulatorTab };
+Tab tab=DisplayTab;
+enum Gesture { Idle, Raise, Lower };
+Gesture gesture=Idle;
+Mount mount;
+Preferences prefs;
+bool prefsReady=false,confirmClear=false,csv=false;
+int sensorGroup=0,frontCandidate=0;
+float startElevation[2]{};
+String alignmentNote;
+PanelAlerts alerts;
 bool air=true, paused=false, down=false, dragging=false, nav=false;
 int touchX, touchY, startX, startY;
 float initialBank, initialPitch;
@@ -88,6 +102,20 @@ void textAt(int x,int y,const String& s,uint16_t color=white,bool bold=false,boo
 void button(int x,int y,int w,int h,const String& label,bool active=false) {
   screen.fillRoundRect(x,y,w,h,8,active?0x1b8a:slate);
   textAt(x+w/2,y+h/2+7,label,active?ice:white,false,true);
+}
+void alertRow(int y,const String& title,bool warning,bool advisory=false){
+  if(!title.length())return;
+  uint16_t ink=advisory?white:warning?0xfdb6:0xff31;
+  int16_t a,b;uint16_t width,height;
+  screen.setFont(&FreeSansBold12pt7b);
+  screen.getTextBounds(title,0,0,&a,&b,&width,&height);
+  bool bold=width<=452;
+  if(!bold){screen.setFont(&FreeSans9pt7b);screen.getTextBounds(title,0,0,&a,&b,&width,&height);}
+  int w=width+40;
+  int left=CX-w/2;
+  screen.fillRoundRect(left,y,w,36,7,advisory?dark:warning?0x4803:0x3121);
+  screen.drawRoundRect(left,y,w,36,7,advisory?muted:warning?danger:amber);
+  textAt(CX,y+25,title,ink,bold,true);
 }
 String heading(float v) { char b[5]; snprintf(b,sizeof(b),"%03d",((int)lroundf(v)%360+360)%360); return String(b); }
 String signedValue(float v,int digits) {return (v>=0?String("+"):String(""))+String(v,digits);}
@@ -154,7 +182,7 @@ void tape(bool speed, float value, bool valid) {
     int py=mid+lroundf((value-i)*33/step);
     if(py<100||py>305||(speed&&i<0))continue;
     screen.drawFastHLine(speed?x+w-12:x,py,12,muted);
-    textAt(x+w/2,py+5,String(i),muted,false,true);
+    if(abs(py-mid)>24)textAt(x+w/2,py+5,String(i),muted,false,true);
   }
   if(speed) for(int py=96;py<316;py++) {
     float k=value+(mid-py)*step/33.f;
@@ -212,8 +240,20 @@ void instrument() {
     int x=83+lroundf(constrain(turn,-3.4f,3.4f)*14);
     screen.fillTriangle(x-5,362,x+5,362,x,371,ice);
   }
-  const char* alert=flight.grounded?"GROUND CONTACT":flight.stalled?"STALL":flight.ias>=172?"OVERSPEED":flight.approaching?"STALL AHEAD":fabsf(flight.bank)>45?"BANK ANGLE":flight.height/flight.foot<250&&flight.vertical<-2?"TERRAIN":flight.ias>130?"HIGH SPEED":nullptr;
-  if(!live && air && alert) {screen.fillRoundRect(292,333,216,39,6,dark);textAt(CX,360,alert,amber,true,true);}
+  String attitudeCue;
+  if(alerts.bank){
+    attitudeCue=alerts.limit?"BANK LIMIT":"BANK ANGLE";
+    float roll=live?cabin.bank:flight.bank;
+    if(fabsf(roll)<179 && fabsf(live?cabin.pitch:flight.pitch)<85)
+      attitudeCue+=roll>0?"   /   ROLL LEFT":"   /   ROLL RIGHT";
+  }
+  if(alerts.high || alerts.low){
+    if(attitudeCue.length())attitudeCue+="   |   ";
+    attitudeCue+=alerts.high?"PITCH HIGH":"PITCH LOW";
+  }
+  if(attitudeCue.length())alertRow(alerts.primary || alerts.heightCall>=0?314:358,attitudeCue,alerts.limit);
+  if(alerts.primary)alertRow(358,alerts.primary,alerts.warning);
+  else if(alerts.heightCall>=0)alertRow(358,String(alerts.heightCall)+" FT",false,true);
   screen.fillRect(0,405,W,75,dark);
   const char* names[]={"ROLL","PITCH","REL YAW","NORMAL G"};
   String values[]={signedValue(flight.bank,1),signedValue(flight.pitch,1),signedValue(remainderf(flight.heading,360),1),String(flight.load,2)+" g"};
@@ -231,30 +271,12 @@ void instrument() {
   if(!live && nav && air) {
     double lat=43.6+flight.north/111320.0,lon=-79.6+flight.east/(111320.0*cos(43.6*DEG_TO_RAD));
     double dy=(destLat-lat)*111320, dx=(destLon-lon)*111320*cos(lat*DEG_TO_RAD);
-    screen.fillRoundRect(478,353,188,36,6,dark);textAt(488,377,"D "+heading(atan2(dx,dy)*RAD_TO_DEG)+"   "+String(hypot(dx,dy)/1852,1)+" NM",magenta);
+    screen.fillRect(460,406,245,31,dark);
+    textAt(467,429,"SIM  D "+heading(atan2(dx,dy)*RAD_TO_DEG)+"   "+String(hypot(dx,dy)/1852,1)+" NM",magenta);
   }
   if(!live)button(710,415,82,53,"D  >",nav);
 }
-void settings() {
-  screen.fillScreen(dark);textAt(44,58,"Ghetto GNC",white,true);textAt(44,93,live?"DA40 NG   /   Cabin sensors":"DA40 NG   /   Bench simulator",ice);
-  button(655,22,112,59,"Done",true);
-  button(44,392,713,56,live?"Switch to simulator":"Switch to cabin sensors",true);
-  if(live){
-    textAt(44,154,"BNO085    "+String(freshSample(cabin.poseAt,500)?"Receiving attitude":"Waiting for UART1"),white,true);
-    textAt(44,211,"BMP580    "+String(freshSample(pressure.at,1200)?String(pressure.hPa,2)+" hPa":"Waiting for I2C"),white,true);
-    textAt(44,252,"VEML7700    "+String(freshSample(light.at,1000)?String(light.counts)+" ALS counts":"Waiting for I2C"),white,true);
-    textAt(44,281,"Altimeter  "+baroText(baroSetting)+" inHg. Mount the IMU +X forward, +Z up.",muted);
-    button(407,299,350,72,"Brightness     "+String(brightness)+"%");
-    return;
-  }
-  button(44,121,340,72,paused?"Resume motion":"Pause motion",paused);
-  button(407,121,350,72,air?"Air data + GPS     ON":"Air data + GPS     OFF",air);
-  button(44,210,340,72,"Reset at 650 ft AGL");
-  button(407,210,350,72,"Reset at 5,000 ft AGL");
-  button(44,299,340,72,"Wings level");
-  button(407,299,350,72,"Brightness     "+String(brightness)+"%");
-
-}
+#include "PanelSettings.h"
 void directPage() {
   screen.fillScreen(dark);textAt(32,46,"Direct to waypoint",white,true);
   button(615,12,152,53,"Close");
@@ -286,25 +308,15 @@ void touchEvent(int x,int y,bool first) {
       int dx=x-190;
       if(dx%107<98)draftBaro=constrain(draftBaro+baroSteps[dx/107],minBaro,maxBaro);
     }else if(y>=296 && y<360){
-      if(x>=190 && x<300)page=Instrument;
+      if(x>=190 && x<300)page=baroReturn;
       if(x>=310 && x<474)draftBaro=standardBaro;
       if(x>=484 && x<610){
-        baroSetting=draftBaro;baroOffsetFt=altitudeOffset(baroSetting);page=Instrument;
+        baroSetting=draftBaro;baroOffsetFt=altitudeOffset(baroSetting);page=baroReturn;
       }
     }
     return;
   }
-  if(page==Settings && first){
-    if(y<82 && x>630)page=Instrument;
-    else if(y>=392&&y<448&&x>=44&&x<757){live=!live;dragging=false;page=Instrument;}
-    else if(live){
-      if(y>=299&&y<371&&x>=407&&x<757){brightness=brightness>=85?35:brightness+25;backlight();}
-    }
-    else if(y>=121&&y<193){if(x<385)paused=!paused; else if(x>=407)air=!air;}
-    else if(y>=210&&y<282){flight.reset(x<395?650:5000);page=Instrument;paused=false;}
-    else if(y>=299&&y<371){if(x<385){flight.bank=flight.pitch=0;page=Instrument;}else if(x>=407){brightness=brightness>=85?35:brightness+25;backlight();}}
-    return;
-  }
+  if(page==Settings){if(first)settingsTap(x,y);return;}
   if(page==Direct && first){
     if(y<70&&x>610){page=Instrument;return;}
     if(y>=80&&y<142){editLon=x>=397;replaceValue=true;return;}
@@ -324,8 +336,8 @@ void touchEvent(int x,int y,bool first) {
   }
   if(page!=Instrument)return;
   if(first){
-    if(y<55 && x>729){page=Settings;return;}
-    if(x>=665 && x<793 && y>=320 && y<363){draftBaro=baroSetting;page=Altimeter;return;}
+    if(y<55 && x>729){targetCount=0;page=Settings;return;}
+    if(x>=665 && x<793 && y>=320 && y<363){baroReturn=Instrument;draftBaro=baroSetting;page=Altimeter;return;}
     if(live)return;
     if(y>405 && x>700){page=Direct;replaceValue=true;return;}
     dragging=x>110&&x<680&&y>55&&y<390;
@@ -348,7 +360,15 @@ void pollTouch() {
   clearTouch(); down=active; if(!down)dragging=false;
 }
 void setup(){
-  Serial.begin(115200);delay(120);initPanel();beginCabinSensors();flight.reset(650);
+  Serial.begin(115200);delay(120);
+  prefsReady=prefs.begin("gnc-panel",false);
+  if(prefsReady){
+    brightness=constrain(prefs.getUChar("brightness",85),10,100);
+    if(prefs.getBytesLength("mount")==sizeof(mount)){
+      prefs.getBytes("mount",&mount,sizeof(mount));if(!mount.valid())mount=Mount{};
+    }
+  }
+  applyCabinMount(mount);initPanel();beginCabinSensors();flight.reset(650);
   for(int y=0;y<405;y++){
     float sky=fminf(1,y/260.f), ground=fmaxf(0,(y-90)/315.f);
     skyColor[y]=rgb(21+34*sky,52+87*sky,86+72*sky);
@@ -361,6 +381,20 @@ void loop(){
   pollTouch();
   uint32_t now=millis();float dt=fminf(.15f,(now-previousTime)*.001f);previousTime=now;
   if(!live && !paused){while(dt>.02f){flight.step(.02f);dt-=.02f;}flight.step(dt);}
+  observeGesture();
+  bool pose=live ? freshSample(cabin.poseAt,500) && gesture==Idle : true;
+  bool simAir=!live && air;
+  alerts.update(pose?(live?cabin.bank:flight.bank):NAN,pose?(live?cabin.pitch:flight.pitch):NAN,
+    simAir?flight.ias:NAN,simAir?flight.height/flight.foot:NAN,
+    simAir?-flight.vertical*60/flight.foot:NAN,simAir && flight.approaching,simAir && flight.stalled,simAir && flight.grounded,now);
+  static uint32_t lastCsv=0;
+  if(csv && now-lastCsv>=200){
+    lastCsv=now;Serial.printf("CSV,%u",now);
+    const float* vectors[]={cabin.accel,cabin.gyro,cabin.field};
+    uint32_t times[]={cabin.accelAt,cabin.gyroAt,cabin.fieldAt};
+    for(int i=0;i<3;i++)for(int k=0;k<3;k++)Serial.printf(",%.3f",freshSample(times[i],550)?vectors[i][k]:NAN);
+    Serial.printf(",%.2f,%.0f\n",freshSample(pressure.at,1200)?pressure.hPa:NAN,freshSample(light.at,1000)?float(light.counts):NAN);
+  }
   if(now-lastDraw>=50){
     lastDraw=now;
     if(page==Settings)settings();else if(page==Direct)directPage();else if(page==Altimeter)baroEditor();else instrument();

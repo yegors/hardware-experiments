@@ -8,6 +8,9 @@ CabinImu imu;
 portMUX_TYPE imuLock=portMUX_INITIALIZER_UNLOCKED;
 bool resetSeen, yawZeroSet;
 float yawZero;
+Rotation mounting;
+bool mountChanged;
+bool saveRequested;
 uint8_t packet[SH2_HAL_MAX_TRANSFER_IN+1];
 unsigned used;
 bool inside, escaped;
@@ -104,14 +107,43 @@ void onSample(void*,sh2_SensorEvent_t* event){
     float g=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z)/9.80665f;
     if(!isfinite(g))return;
     portENTER_CRITICAL(&imuLock);
+    imu.accel[0]=a.x; imu.accel[1]=a.y; imu.accel[2]=a.z;
     uint32_t dt=now-imu.accelAt;
     imu.totalG=imu.accelAt && dt<300 ? imu.totalG+(g-imu.totalG)*dt/(70.f+dt) : g;
     imu.accelAt=now;
     portEXIT_CRITICAL(&imuLock);
     return;
   }
+  if(v.sensorId==SH2_MAGNETIC_FIELD_CALIBRATED){
+    auto f=v.un.magneticField;
+    portENTER_CRITICAL(&imuLock);
+    imu.field[0]=f.x;imu.field[1]=f.y;imu.field[2]=f.z;
+    imu.fieldAt=now;imu.fieldQuality=v.status&3;
+    portEXIT_CRITICAL(&imuLock);
+    return;
+  }
+  if(v.sensorId==SH2_LINEAR_ACCELERATION || v.sensorId==SH2_GRAVITY){
+    bool gravity=v.sensorId==SH2_GRAVITY;
+    portENTER_CRITICAL(&imuLock);
+    float* out=gravity?imu.gravity:imu.linear;
+    if(gravity){auto a=v.un.gravity;out[0]=a.x;out[1]=a.y;out[2]=a.z;imu.gravityAt=now;}
+    else{auto a=v.un.linearAcceleration;out[0]=a.x;out[1]=a.y;out[2]=a.z;imu.linearAt=now;}
+    portEXIT_CRITICAL(&imuLock);return;
+  }
+  portENTER_CRITICAL(&imuLock);
+  Rotation mount=mounting;
+  if(mountChanged){
+    mountChanged=false;yawZeroSet=false;turnCount=0;
+    imu.poseAt=imu.magAt=imu.turnAt=0;
+  }
+  portEXIT_CRITICAL(&imuLock);
   if(v.sensorId==SH2_GYROSCOPE_CALIBRATED){
-    updateTurn(v.un.gyroscope.y,v.un.gyroscope.z,now);
+    auto g=v.un.gyroscope;
+    portENTER_CRITICAL(&imuLock);
+    imu.gyro[0]=g.x;imu.gyro[1]=g.y;imu.gyro[2]=g.z;imu.gyroAt=now;
+    portEXIT_CRITICAL(&imuLock);
+    Rotation body=mount.inverse()*Rotation{g.x,g.y,g.z,0}*mount;
+    updateTurn(body.y,body.z,now);
     return;
   }
   bool mag=v.sensorId==SH2_ROTATION_VECTOR;
@@ -121,7 +153,11 @@ void onSample(void*,sh2_SensorEvent_t* event){
   else {auto q=v.un.gameRotationVector;x=q.i;y=q.j;z=q.k;w=q.real;}
   float norm=x*x+y*y+z*z+w*w;
   if(!(norm>.9f && norm<1.1f))return;
-  float k=2.f/norm;
+  float scale=1/sqrtf(norm);
+  Rotation raw{x*scale,y*scale,z*scale,w*scale};
+  Rotation aircraft=raw*mount;
+  x=aircraft.x;y=aircraft.y;z=aircraft.z;w=aircraft.w;
+  float k=2.f;
   // SH-2 world is east/north/up. Mount sensor +X forward, +Y left and +Z up.
   float east=1-k*(y*y+z*z), north=k*(x*y+w*z), up=k*(x*z-w*y);
   float bearing=fmodf(atan2f(east,north)*RAD_TO_DEG+360,360);
@@ -137,7 +173,7 @@ void onSample(void*,sh2_SensorEvent_t* event){
     float pitch=atan2f(up,hypotf(east,north))*RAD_TO_DEG;
     float yaw=remainderf(bearing-yawZero,360);
     portENTER_CRITICAL(&imuLock);imu.bank=bank;imu.pitch=pitch;imu.yaw=yaw;
-    imu.poseAt=now;portEXIT_CRITICAL(&imuLock);
+    imu.rawPose=raw;imu.poseAt=now;portEXIT_CRITICAL(&imuLock);
   }
 }
 void imuTask(void*){
@@ -153,8 +189,21 @@ void imuTask(void*){
         if(resetSeen){
           resetSeen=false;
           sh2_SensorConfig_t cfg={};cfg.reportInterval_us=40000;
-          for(auto id:{SH2_GAME_ROTATION_VECTOR,SH2_ROTATION_VECTOR,SH2_ACCELEROMETER,SH2_GYROSCOPE_CALIBRATED})
+          for(auto id:{SH2_GAME_ROTATION_VECTOR,SH2_ROTATION_VECTOR,SH2_ACCELEROMETER,SH2_GYROSCOPE_CALIBRATED,SH2_MAGNETIC_FIELD_CALIBRATED})
             sh2_setSensorConfig(id,&cfg);
+          cfg.reportInterval_us=100000;
+          for(auto id:{SH2_LINEAR_ACCELERATION,SH2_GRAVITY})sh2_setSensorConfig(id,&cfg);
+          sh2_setCalConfig(SH2_CAL_ACCEL | SH2_CAL_MAG);
+        }
+        portENTER_CRITICAL(&imuLock);
+        bool save=saveRequested;saveRequested=false;
+        portEXIT_CRITICAL(&imuLock);
+        if(save){
+          CabinImu sample=readCabinImu();
+          bool ready=freshSample(sample.magAt,500) && freshSample(sample.fieldAt,500) &&
+                     sample.magQuality>=2 && sample.fieldQuality>=2;
+          int result=ready && sh2_saveDcdNow()==SH2_OK ? 2 : -1;
+          portENTER_CRITICAL(&imuLock);imu.compassSave=result;portEXIT_CRITICAL(&imuLock);
         }
         vTaskDelay(1);
       }while(millis()-started<2500 || freshSample(readCabinImu().poseAt,2000));
@@ -165,6 +214,13 @@ void imuTask(void*){
 }
 }
 void beginCabinSensors(){xTaskCreate(imuTask,"BNO085",6144,nullptr,1,nullptr);}
+void requestCompassSave(){
+  portENTER_CRITICAL(&imuLock);imu.compassSave=1;saveRequested=true;portEXIT_CRITICAL(&imuLock);
+}
+void applyCabinMount(const Mount& mount){
+  Rotation correction=mount.correction();
+  portENTER_CRITICAL(&imuLock);mounting=correction;mountChanged=true;portEXIT_CRITICAL(&imuLock);
+}
 CabinImu readCabinImu(){
   portENTER_CRITICAL(&imuLock);CabinImu result=imu;portEXIT_CRITICAL(&imuLock);return result;
 }
@@ -208,14 +264,16 @@ CabinPressure pollCabinPressure() {
   if (!addr) addr = startBarometer();
   if (!addr) return pressure;
   if (converting) {
-    uint8_t mode, data[3];
+    uint8_t mode, data[6];
     // Forced mode returns to standby after exactly one completed conversion.
     if (readBmp(addr,BMP5_REG_ODR_CONFIG,&mode,1) && mode == bmpStandby &&
-        readBmp(addr,BMP5_REG_PRESS_DATA_XLSB,data,sizeof(data))) {
-      uint32_t raw = data[0] | (uint32_t(data[1]) << 8) | (uint32_t(data[2]) << 16);
+        readBmp(addr,BMP5_REG_TEMP_DATA_XLSB,data,sizeof(data))) {
+      uint32_t raw = data[3] | (uint32_t(data[4]) << 8) | (uint32_t(data[5]) << 16);
       float hPa = raw / 6400.0f; // Unsigned 24-bit result, 64 counts/Pa.
       if (hPa >= 300 && hPa <= 1250) {
         pressure.hPa = hPa;
+        int32_t temp=data[0] | (data[1]<<8) | (data[2]<<16);
+        pressure.temperatureC=(temp-(temp&0x800000 ? 0x1000000:0))/65536.f;
         pressure.altitudeFt = 145442.2f*(1-powf(hPa/1013.25f,.190263f));
         pressure.at = now;
       } else addr = 0;
