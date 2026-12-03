@@ -1,0 +1,13 @@
+profiles:
+  crowpanel5:
+    fqbn: esp32:esp32:esp32p4:PSRAM=enabled,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+    platforms:
+      - platform: esp32:esp32 (3.3.4)
+        platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    libraries:
+      - Adafruit GFX Library (1.12.4)
+      - Adafruit BNO08x (1.2.7)
+      - Adafruit BMP5xx Library (1.0.3)
+      - dependency: Adafruit Unified Sensor (1.1.15)
+      - dependency: Adafruit BusIO (1.17.4)
+default_profile: crowpanel5
