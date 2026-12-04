@@ -9,6 +9,8 @@
 #include "CabinSensors.h"
 #include "PanelAlerts.h"
 #include "AirInstruments.h"
+#include "LaserAgl.h"
+#include "PodRadio.h"
 #include <Preferences.h>
 
 constexpr int W=800, H=480, CX=400, CY=210;
@@ -25,6 +27,8 @@ CabinImu cabin;
 CabinPressure pressure;
 CabinLight light;
 PressureTrend verticalSpeed;
+LaserHeight laserHeight;
+AglTracker aglTracker;
 HeadingSolution cabinHeading;
 float localFieldBearing=NAN;
 constexpr int altX=695,altWidth=98,baroY=68,baroHeight=34;
@@ -32,7 +36,7 @@ bool live=true;
 enum Page { Instrument, Settings, Direct, Altimeter };
 Page page=Instrument;
 Page baroReturn=Instrument;
-enum Tab { DisplayTab, AlignmentTab, SensorsTab, EquipmentTab, SimulatorTab };
+enum Tab { DisplayTab, AlignmentTab, SensorsTab, EquipmentTab, SimulatorTab, PodTab };
 Tab tab=DisplayTab;
 enum Gesture { Idle, Raise, Lower };
 Gesture gesture=Idle;
@@ -124,6 +128,13 @@ void alertRow(int y,const String& title,bool warning,bool advisory=false){
 }
 String heading(float v) { char b[5]; snprintf(b,sizeof(b),"%03d",((int)lroundf(v)%360+360)%360); return String(b); }
 void updateAirInstruments(){
+  PodStatus pod=readPodStatus();
+  bool freshReply=pod.frame.version==3 && pod.synchronized && pod.rangeCurrent() &&
+    (pod.diag.laser==GncPod::Measured || pod.diag.laser==GncPod::NoReturn);
+  laserHeight=aglTracker.update(millis(),pod.session,pod.timing.sequence,pod.shotAt,
+    GncPod::rangeLifetime(pod.timing.periodMs),freshReply,pod.has(GncPod::Range) && pod.frame.rangeDm,
+    freshSample(cabin.poseAt,160) && gesture==Idle,laserDownFraction(cabin.bank,cabin.pitch),
+    cabinDownAt(pod.shotAt),pod.frame.rangeDm*.1);
   if(freshSample(pressure.at,500))verticalSpeed.add(pressure.at,pressure.altitudeFt);
   else verticalSpeed.reset();
   bool pose=freshSample(cabin.poseAt,500);
@@ -259,8 +270,14 @@ void instrument() {
   }
   screen.fillCircle(770,23,6,slate);
   drawVerticalSpeed(live?verticalSpeed.fpm:air?flight.vertical*60/flight.foot:NAN);
-  screen.fillRoundRect(665,366,128,36,6,dark);textAt(672,390,"AGL",ice);
-  textAt(750,390,!live && air?String(lroundf(flight.height/flight.foot))+" ft":"INOP",!live && air?white:amber,false,true);
+  LaserHeight agl=laserHeight;
+  if(!live){
+    double down=laserDownFraction(flight.bank,flight.pitch);
+    agl=air?projectLaserRange(down>0?flight.height/down:0,down):LaserHeight{};
+  }
+  screen.fillRoundRect(642,366,151,36,6,dark);textAt(650,390,"AGL",ice);
+  String height=agl.tiltLimited?"TILT LIM":isfinite(agl.feet)?String(lround(agl.feet))+(agl.marked?"* ft":" ft"):"INOP";
+  textAt(741,390,height,isfinite(agl.feet) && !agl.closer?white:amber,false,true);
   bool hasTurn=!live || (freshSample(cabin.turnAt,200) && freshSample(cabin.poseAt,200));
   float turn=live?cabin.turnRate:flight.turn;
   screen.fillRoundRect(7,328,153,67,6,dark);
@@ -402,6 +419,7 @@ void setup(){
     }
   }
   applyCabinMount(mount);initPanel();beginCabinSensors();flight.reset(650);
+  beginPodRadio();
   for(int y=0;y<405;y++){
     float sky=fminf(1,y/260.f), ground=fmaxf(0,(y-90)/315.f);
     skyColor[y]=rgb(21+34*sky,52+87*sky,86+72*sky);
@@ -436,6 +454,30 @@ void loop(){
   }
   // Return a small copy of the rendered frame for USB-only bench diagnostics.
   int command = Serial.available() ? Serial.read() : -1;
+  if(command=='g'){
+    auto p=readPodStatus();
+    Serial.printf("GNC5 AGL seq=%lu period_ms=%u probe_ms=%u rtt_ms=%lu sync=%d age_ms=%ld raw_m=%.1f ft=%.2f tilt=%d star=%d closer=%d\n",
+      (unsigned long)p.timing.sequence,p.timing.periodMs,p.timing.probeMs,(unsigned long)p.rttMs,p.synchronized,
+      (long)int32_t(millis()-p.shotAt),p.has(GncPod::Range)?p.frame.rangeDm*.1:NAN,
+      laserHeight.feet,laserHeight.tiltLimited,laserHeight.marked,laserHeight.closer);
+  }
+  if(command=='p'){
+    PodStatus s=readPodStatus();
+    Serial.printf("POD ready=%d nearby=%u first=%s paired=%s connected=%d fresh=%d frames=%u seq=%u sensors=%u hPa=%.2f temp=%.2f\n",
+      s.ready,s.count,s.count?s.nearby[0].id:"-",s.paired,s.connected,s.fresh(),s.samples,
+      s.frame.sequence,s.fresh()?s.frame.sensors:0,s.has(GncPod::Pressure)?s.frame.pressurePa*.01f:NAN,
+      s.has(GncPod::Pressure)?s.frame.temperatureCentiC*.01f:NAN);
+  }
+  // USB bench controls exercise the same rendered touch targets as the touchscreen.
+  if(command=='P'){page=Settings;tab=PodTab;settings();}
+  if(command=='D' || command=='E'){
+    page=Settings;settings();
+    settingsTap(command=='D'?334:464,95);settings();
+    if(command=='D'){settingsTap(536,151);settings();}
+  }
+  if(command=='K' && page==Settings && tab==PodTab)settingsTap(675,221);
+  if(command=='X' && page==Settings && tab==PodTab)settingsTap(675,423);
+  if(command=='Q' && page==Settings && tab==PodTab)settingsTap(725,34);
   if(command=='i'){
     Serial.print("GNC5 I2C responders:");
     for(uint8_t addr=8;addr<120;addr++){

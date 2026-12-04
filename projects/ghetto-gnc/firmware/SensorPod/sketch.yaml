@@ -1,0 +1,12 @@
+profiles:
+  pod:
+    fqbn: esp32:esp32:esp32
+    platforms:
+      - platform: esp32:esp32 (3.3.4)
+        platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    libraries:
+      - dir: ../libraries/GncPod
+      - Adafruit BMP5xx Library (1.0.3)
+      - dependency: Adafruit BusIO (1.17.4)
+      - dependency: Adafruit Unified Sensor (1.1.15)
+default_profile: pod

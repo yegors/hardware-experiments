@@ -5,6 +5,7 @@ profiles:
       - platform: esp32:esp32 (3.3.4)
         platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
     libraries:
+      - dir: ../libraries/GncPod
       - Adafruit GFX Library (1.12.4)
       - Adafruit BNO08x (1.2.7)
       - Adafruit BMP5xx Library (1.0.3)

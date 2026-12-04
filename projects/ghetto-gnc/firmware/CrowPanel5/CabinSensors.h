@@ -26,6 +26,7 @@ inline bool freshSample(uint32_t at,uint32_t maxAge) {
 }
 void beginCabinSensors();
 CabinImu readCabinImu();
+double cabinDownAt(uint32_t at);
 CabinPressure pollCabinPressure();
 struct CabinLight {
   uint16_t counts=0;

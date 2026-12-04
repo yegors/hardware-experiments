@@ -1,10 +1,12 @@
 #include "CabinSensors.h"
+#include "LaserAgl.h"
 #include <Adafruit_BMP5xx.h>
 #include <Adafruit_BNO08x.h>
 #include <Wire.h>
 
 namespace {
 CabinImu imu;
+PoseHistory poses;
 portMUX_TYPE imuLock=portMUX_INITIALIZER_UNLOCKED;
 bool resetSeen, yawZeroSet;
 float yawZero;
@@ -96,7 +98,7 @@ sh2_Hal_t transport={openPort,closePort,readPacket,writePacket,timeUs};
 void resetEvent(void*,sh2_AsyncEvent_t* e){
   if(e->eventId!=SH2_RESET)return;
   resetSeen=true; yawZeroSet=false; turnCount=0;
-  portENTER_CRITICAL(&imuLock); imu=CabinImu{}; portEXIT_CRITICAL(&imuLock);
+  portENTER_CRITICAL(&imuLock); imu=CabinImu{}; poses.clear(); portEXIT_CRITICAL(&imuLock);
 }
 void onSample(void*,sh2_SensorEvent_t* event){
   sh2_SensorValue_t v;
@@ -174,7 +176,9 @@ void onSample(void*,sh2_SensorEvent_t* event){
     float pitch=atan2f(up,hypotf(east,north))*RAD_TO_DEG;
     float yaw=remainderf(bearing-yawZero,360);
     portENTER_CRITICAL(&imuLock);imu.bank=bank;imu.pitch=pitch;imu.yaw=yaw;
-    imu.rawPose=raw;imu.poseAt=now;portEXIT_CRITICAL(&imuLock);
+    imu.rawPose=raw;imu.poseAt=now;
+    if(!mountChanged)poses.add(now,aircraft);
+    portEXIT_CRITICAL(&imuLock);
   }
 }
 void imuTask(void*){
@@ -220,7 +224,10 @@ void requestCompassSave(){
 }
 void applyCabinMount(const Mount& mount){
   Rotation correction=mount.correction();
-  portENTER_CRITICAL(&imuLock);mounting=correction;mountChanged=true;portEXIT_CRITICAL(&imuLock);
+  portENTER_CRITICAL(&imuLock);mounting=correction;mountChanged=true;poses.clear();imu.poseAt=0;portEXIT_CRITICAL(&imuLock);
+}
+double cabinDownAt(uint32_t at){
+  portENTER_CRITICAL(&imuLock);double down=poses.downAt(at);portEXIT_CRITICAL(&imuLock);return down;
 }
 CabinImu readCabinImu(){
   portENTER_CRITICAL(&imuLock);CabinImu result=imu;portEXIT_CRITICAL(&imuLock);return result;

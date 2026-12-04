@@ -2,10 +2,82 @@
 #include "../../firmware/CrowPanel5/PanelAlerts.h"
 #include "../../firmware/CrowPanel5/Mount.h"
 #include "../../firmware/CrowPanel5/AirInstruments.h"
+#include "../../firmware/CrowPanel5/LaserAgl.h"
+#include "../../firmware/libraries/GncPod/src/GncPod.h"
 #include <cassert>
 #include <cstring>
 
 int main() {
+  PoseHistory poses;
+  poses.add(0xfffffff0u,{});
+  poses.add(0x18u,{-.5f,0,0,-.8660254f}); // Same rotation as +60 deg about X.
+  assert(fabs(poses.downAt(4)-cos(.5235987756))<1e-6);
+  assert(!isfinite(poses.downAt(25)) && !isfinite(poses.downAt(0xffffffefu)));
+  poses.add(300,{});
+  assert(!isfinite(poses.downAt(150)));
+
+  GncPod::PodClock clock;
+  GncPod::LaserTiming packet{};
+  packet.podRxMs=800;packet.podTxMs=804;packet.uartMs=790;
+  packet.periodMs=100;packet.probeMs=80;
+  clock.observe(0xfffffff0u,4,packet); // 16 ms on the wire across millis wrap.
+  assert(clock.synced && clock.bestRtt==16 && clock.shotTime(packet)==0xffffffc6u);
+  clock.observe(100,350,packet);
+  assert(clock.bestRtt==16 && GncPod::rangeLifetime(100)==350 && GncPod::rangeLifetime(500)==1250);
+
+  AglTracker tracker;
+  uint32_t seq=0,at=1000;
+  auto shot=[&](double ft,double down=1){
+    at+=100;
+    return tracker.update(at+60,1,++seq,at,350,true,true,true,1,down,ft*.3048);
+  };
+  double worst=0;
+  for(int i=0;i<60;++i){
+    double actual=shot(100+(i%2?1:-1)).feet;
+    if(i>10)worst=fmax(worst,fabs(actual-100));
+  }
+  assert(worst<.5);
+  auto step=shot(65);
+  assert(step.closer && fabs(step.feet-65)<.01 && !step.marked);
+  auto duplicate=tracker.update(at+75,1,seq,at,350,true,true,true,1,1,65*.3048);
+  assert(duplicate.closer && duplicate.feet==step.feet);
+  assert(fabs(shot(100).feet-100)<1); // Isolated close return.
+  assert(shot(74).closer);
+  auto confirmed=shot(73);
+  assert(!confirmed.closer && fabs(confirmed.feet-73)<.01);
+  for(int i=1;i<40;++i)shot(73+.8*i);
+  assert(fabs(shot(105).feet-105)<.15); // Tracks a steady climb.
+  assert(!isfinite(tracker.update(at+351,1,seq,at,350,true,true,true,1,1,32).feet));
+  assert(fabs(shot(80).feet-80)<.01);
+  assert(shot(80,.70).tiltLimited);
+  assert(!isfinite(tracker.update(at+80,1,seq,at,350,true,true,true,1,1,32).feet));
+  assert(shot(250,.75).marked);
+  assert(!isfinite(tracker.update(at+85,1,seq,at,350,true,false,true,1,1,0).feet));
+  auto reconnect=tracker.update(at+100,2,1,at,350,true,true,true,1,1,30.48);
+  assert(fabs(reconnect.feet-100)<.001);
+  auto level=projectLaserRange(30.48,laserDownFraction(0,0));
+  assert(fabs(level.feet-100)<1e-9 && !level.marked);
+  auto threshold=projectLaserRange(60.96,.75); // Exactly 50 ft of correction.
+  assert(fabs(threshold.feet-150)<1e-9 && !threshold.marked);
+  assert(projectLaserRange(60.97,.75).marked);
+  assert(!projectLaserRange(60.95,.75).marked);
+  auto combined=projectLaserRange(121.92,laserDownFraction(-30,30));
+  assert(fabs(combined.feet-300)<1e-8 && combined.marked);
+  assert(!laserTiltLimited(laserDownFraction(44.99,0)));
+  assert(laserTiltLimited(laserDownFraction(45,0)));
+  assert(laserTiltLimited(laserDownFraction(0,-45)));
+  assert(laserTiltLimited(laserDownFraction(-35,35)));
+  auto inverted=projectLaserRange(10,laserDownFraction(180,0));
+  assert(inverted.tiltLimited && !isfinite(inverted.feet) && !inverted.marked);
+  assert(!isfinite(projectLaserRange(10,NAN).feet));
+  assert(!isfinite(projectLaserRange(NAN,1).feet));
+  // Measured wall distance stays fixed when only the cabin IMU is tilted.
+  auto hallway=projectLaserRange(16.3,laserDownFraction(40,0));
+  assert(fabs(hallway.feet-40.97)<.02 && !hallway.marked);
+  // With both boards rigidly mounted over level terrain, a longer beam path
+  // at the same height must recover the original vertical height.
+  auto overGround=projectLaserRange(69.19*.3048,laserDownFraction(40,0));
+  assert(fabs(overGround.feet-53)<.01);
   PressureTrend trend;
   uint32_t t=0xfffffc00u;
   for(int i=0;i<=40;i++,t+=110){

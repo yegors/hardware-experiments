@@ -2,14 +2,16 @@
 
 // Touch targets are registered from the same rectangles used to paint each control.
 enum SettingAction {
-  DoneAction,TabDisplay,TabAlignment,TabSensors,TabEquipment,TabSimulator,
-  Dimmer,Brighter,EditBaro,LevelMount,DetectFront,ClearMount,GroupImu,GroupAir,GroupCompass,
-  SaveCompass,ToggleCsv,FlightEquipment,AuxEquipment,UseLive,UseSim,PauseSim,MockFeeds,LowReset,HighReset,LevelSim
+  DoneAction,TabDisplay,TabAlignment,TabSensors,TabEquipment,TabSimulator,TabPod,
+  Dimmer,Brighter,EditBaro,LevelMount,DetectFront,ClearMount,GroupImu,GroupAir,GroupCompass,GroupPod,
+  SaveCompass,ToggleCsv,UseLive,UseSim,PauseSim,MockFeeds,LowReset,HighReset,LevelSim,
+  PairFirst,PairSecond,PairThird,ForgetPod,CancelForget
 };
 struct Target {int x,y,w,h;SettingAction action;};
 Target targets[24];
 unsigned targetCount=0;
-bool showAux=false;
+NearbyPod displayedPods[3]{};
+bool confirmForget=false,podStorageError=false;
 const uint16_t panelSurface=0x1126, panelLine=0x2a8b, selectedFill=0x1249;
 
 void target(int x,int y,int w,int h,SettingAction action){
@@ -25,6 +27,66 @@ void sectionLabel(int x,int y,const String& s){textAt(x,y,s,ice);}
 void divider(int y){screen.drawFastHLine(24,y,752,panelLine);}
 void dataRow(int x,int y,const String& name,const String& value){
   textAt(x,y,name,muted);textAt(x+122,y,value,white);
+}
+String rawHex(const uint8_t* bytes,unsigned count){
+  if(!count)return "--";
+  char out[24]={};
+  for(unsigned i=0;i<count && i<8;i++)snprintf(out+3*i,sizeof(out)-3*i,"%02X ",bytes[i]);
+  return out;
+}
+const char* laserState(const PodStatus& p){
+  if(!p.fresh())return "Pod offline";
+  if(p.diag.laser==GncPod::InvalidFrame)return "Invalid reply";
+  if(!p.rangeCurrent())return "No fresh reply";
+  if(p.has(GncPod::Range))return "Ranging";
+  if(p.frame.version==1)return "No range";
+  switch(p.diag.laser){
+    case GncPod::NoReturn:return "No return";
+    case GncPod::InvalidFrame:return "Invalid reply";
+    default:return "No UART reply";
+  }
+}
+const char* pitotState(const PodStatus& p){
+  if(!p.fresh())return "Pod offline";
+  if(p.frame.version==1)return "No diagnostics";
+  if(!p.diag.airCount)return "No I2C reply";
+  if(p.diag.airCount!=4)return "Short read";
+  const char* status[]={"Receiving","Command mode","Stale sample","Sensor fault"};
+  return status[p.diag.airBytes[0]>>6];
+}
+void podDiagnostics(const PodStatus& p){
+  bool detailed=p.fresh() && p.frame.version>=2;
+  auto& d=p.diag;
+  sectionLabel(28,203,"LR1200E2   /   LASER");
+  textAt(545,203,laserState(p),p.has(GncPod::Range)?green:amber);
+  dataRow(28,228,"UART RX",detailed?rawHex(d.laserBytes,d.laserCount):"--");
+  dataRow(445,228,"Range",p.has(GncPod::Range)?String(p.frame.rangeDm*.1f,1)+" m":"--");
+  String angle="--",boot="--";
+  if(detailed){
+    if(d.angleState==GncPod::AngleValid)angle="Raw 0x"+String((d.angleHigh<<8)|d.angleLow,HEX);
+    if(d.angleState==GncPod::AngleFailed)angle="Failed (0x"+String(d.angleStatus,HEX)+")";
+    if(d.angleState==GncPod::NoAngleReply)angle="No valid reply";
+    boot=!d.bootSeen?"Not observed":d.bootStatus==1?"Passed":"Error 0x"+String(d.bootError,HEX);
+  }
+  dataRow(28,253,"Angle query",angle);dataRow(445,253,"Power-on test",boot);
+  divider(265);
+  sectionLabel(28,289,"BMP585   /   STATIC PRESSURE");
+  textAt(545,289,p.has(GncPod::Pressure)?"Receiving":p.fresh()?"No sample":"Pod offline",p.has(GncPod::Pressure)?green:amber);
+  dataRow(28,315,"Pressure",p.has(GncPod::Pressure)?String(p.frame.pressurePa*.01f,2)+" hPa":"--");
+  dataRow(445,315,"Chip temp",p.has(GncPod::Pressure)?String(p.frame.temperatureCentiC*.01f,2)+" C":"--");
+  dataRow(28,341,"Registers",detailed && d.bmpAddress?rawHex(d.bmpBytes,6):"--");
+  dataRow(445,341,"I2C address",detailed && d.bmpAddress?"0x"+String(d.bmpAddress,HEX):"--");
+  divider(356);
+  sectionLabel(28,383,"ASPD-4525   /   DIFFERENTIAL PRESSURE");
+  textAt(545,383,pitotState(p),detailed && d.airCount==4 && !(d.airBytes[0]>>6)?green:muted);
+  dataRow(28,412,"I2C RX",detailed?rawHex(d.airBytes,d.airCount):"--");
+  bool decoded=detailed && d.airCount==4 && (d.airBytes[0]>>6)==0;
+  dataRow(28,445,"Diff pressure",decoded?String(GncPod::pitotCounts(d))+" counts":"--");
+  dataRow(445,445,"Chip temp",decoded?String(GncPod::pitotTempCounts(d))+" counts":"--");
+}
+void equipmentRow(int y,const char* name,bool installed,const char* status,uint16_t color){
+  textAt(28,y,name,white);textAt(378,y,installed?"Installed":"Planned",installed?white:muted);
+  textAt(546,y,status,color);divider(y+13);
 }
 String xyz(const float* a,uint32_t at,int digits){
   if(!freshSample(at,550))return "No feed";
@@ -80,12 +142,12 @@ void settings(){
   textAt(40,42,"Settings",white,true);
   textAt(193,40,live?"DA40 NG   /   Cabin":"DA40 NG   /   Simulator",muted);
   settingKey(680,8,97,49,"Done",DoneAction,true);
-  const char* names[]={"Display","Alignment","Sensors","Equipment","Simulator"};
-  for(int i=0;i<5;i++){
-    int x=20+i*152;
-    textAt(x+76,101,names[i],i==tab?white:muted,i==tab,true);
-    if(i==tab)screen.fillRoundRect(x+14,113,124,3,1,ice);
-    target(x,65,152,53,SettingAction(TabDisplay+i));
+  const char* names[]={"Display","Alignment","Sensors","Equipment","Simulator","Sensor pod"};
+  for(int i=0;i<6;i++){
+    int x=10+i*130;
+    textAt(x+65,101,names[i],i==tab?white:muted,false,true);
+    if(i==tab)screen.fillRoundRect(x+12,113,106,3,1,ice);
+    target(x,65,130,53,SettingAction(TabDisplay+i));
   }
   divider(119);
   bool pose=freshSample(cabin.poseAt,500);
@@ -111,11 +173,14 @@ void settings(){
     textAt(28,362,alignmentNote,muted);
     settingKey(28,392,312,58,confirmClear?"Confirm clear":"Clear both references",ClearMount);
   }else if(tab==SensorsTab){
-    settingKey(24,134,163,44,"Motion",GroupImu,sensorGroup==0);
-    settingKey(198,134,163,44,"Air & light",GroupAir,sensorGroup==1);
-    settingKey(372,134,163,44,"Compass",GroupCompass,sensorGroup==2);
-    settingKey(554,134,222,44,csv?"USB CSV on":"USB CSV off",ToggleCsv,csv);
-    if(sensorGroup==0){
+    settingKey(24,131,139,48,"Motion",GroupImu,sensorGroup==0);
+    settingKey(172,131,139,48,"Air & light",GroupAir,sensorGroup==1);
+    settingKey(320,131,139,48,"Compass",GroupCompass,sensorGroup==2);
+    settingKey(468,131,139,48,"Pod sensors",GroupPod,sensorGroup==3);
+    settingKey(616,131,160,48,csv?"USB CSV on":"USB CSV off",ToggleCsv,csv);
+    if(sensorGroup==3){
+      podDiagnostics(readPodStatus());
+    }else if(sensorGroup==0){
       sectionLabel(28,215,"BNO085  /  SENSOR AXES");
       for(int k=0;k<3;k++)textAt(446+k*144,215,String(char('X'+k)),muted,false,true);
       const char* labels[]={"Acceleration   /   m/s2","Angular rate   /   rad/s","Linear accel   /   m/s2","Gravity   /   m/s2"};
@@ -161,24 +226,48 @@ void settings(){
       textAt(28,418,cabinHeading.disagreement?"Resolve bearing disagreement before saving.":status,muted);
       settingKey(460,384,314,60,"Save compass calibration",SaveCompass,false,magnetic && field && rot && cabin.fieldQuality>=2 && cabin.compassSave!=1);
     }
-  }else if(tab==EquipmentTab){
-    settingKey(24,130,213,44,"Flight system",FlightEquipment,!showAux);
-    settingKey(250,130,213,44,"Auxiliary",AuxEquipment,showAux);
-    if(showAux){
-      sectionLabel(28,217,"BENCH EXPANSION");
-      const char* auxiliary[]={"SHT41   /   Temperature & humidity","ADS1115   /   Analog inputs","INA260   /   Supply voltage and current"};
-      for(int i=0;i<3;i++){
-        int y=264+i*61;textAt(28,y,auxiliary[i],white);textAt(535,y,"Optional",muted);divider(y+16);
+  }else if(tab==PodTab){
+    PodStatus pod=readPodStatus();
+    sectionLabel(28,157,*pod.paired?"PAIRED POD":"NEARBY PODS");
+    textAt(548,157,podStorageError?"Storage unavailable":!pod.ready?"Radio starting":*pod.paired?
+      (pod.fresh()?"Receiving":pod.incompatible?"Version mismatch":pod.connected?"Waiting for data":"Reconnecting"):"Auto-discovery",
+      pod.fresh()?green:muted);
+    if(!*pod.paired){
+      memcpy(displayedPods,pod.nearby,sizeof(displayedPods));
+      if(!pod.count)textAt(28,230,"Searching for a powered sensor pod...",muted);
+      for(unsigned i=0;i<pod.count;++i){
+        int y=194+75*i;
+        textAt(28,y+32,String("Pod   ")+String(displayedPods[i].id).substring(9),white,true);
+        textAt(315,y+31,String(displayedPods[i].rssi)+" dBm",muted);
+        settingKey(574,y,198,54,"Pair pod",SettingAction(PairFirst+i),true);
+        divider(y+64);
       }
-      return;
+      textAt(28,449,"A paired pod reconnects automatically when powered.",muted);
+    }else{
+      textAt(28,212,String("Pod   ")+pod.paired,white,true);
+      divider(233);
+      dataRow(28,275,"BMP585",pod.has(GncPod::Pressure)?String(pod.frame.pressurePa*.01f,2)+" hPa":"No feed");
+      dataRow(404,275,"Chip temp",pod.has(GncPod::Pressure)?String(pod.frame.temperatureCentiC*.01f,2)+" C":"No feed");
+      dataRow(28,332,"Laser range",pod.has(GncPod::Range)?String(pod.frame.rangeDm*.1f,1)+" m":String(laserState(pod)));
+      dataRow(404,332,"Airspeed",pod.has(GncPod::Airspeed)?String(pod.frame.airspeedCentiKt*.01f,1)+" kt":"No feed");
+      divider(361);
+      if(confirmForget)settingKey(360,395,155,56,"Cancel",CancelForget);
+      else textAt(28,429,"Automatic reconnect enabled",muted);
+      settingKey(530,395,242,56,confirmForget?"Confirm forget":"Forget pod",ForgetPod);
     }
+  }else if(tab==EquipmentTab){
     bool bar=freshSample(pressure.at,1200),lit=freshSample(light.at,1000);
-    const char* devices[]={"Cabin   /   BNO085 attitude","Cabin   /   BMP580 pressure","Cabin   /   VEML7700 light","Navigation   /   GEPRC M10 Nano","Upgrade   /   NEO-F10N + ANN-MB5","Pod   /   Matek ASPD-4525 airspeed","Pod   /   ERDI LR1200E2 laser AGL","Pod   /   BMP585 static pressure"};
-    for(int i=0;i<8;i++){
-      int y=204+36*i;bool ok=i==0?pose:i==1?bar:lit;
-      textAt(28,y,devices[i],white);textAt(515,y,i<3?(ok?"Receiving":"No feed"):"Planned",i<3?(ok?green:amber):muted);
-      divider(y+11);
-    }
+    PodStatus pod=readPodStatus();
+    sectionLabel(28,155,"SYSTEM");sectionLabel(378,155,"INSTALLATION");sectionLabel(546,155,"STATUS");
+    equipmentRow(196,"Cabin attitude",true,pose?"Receiving":"No feed",pose?green:amber);
+    equipmentRow(238,"Cabin pressure",true,bar?"Receiving":"No feed",bar?green:amber);
+    equipmentRow(280,"Ambient light",true,lit?"Receiving":"No feed",lit?green:amber);
+    equipmentRow(322,"GPS navigation",false,"--",muted);
+    bool pressureOk=pod.has(GncPod::Pressure);
+    equipmentRow(364,"Pod static pressure",true,pressureOk?"Receiving":pod.fresh()?"No sample":"Pod offline",pressureOk?green:amber);
+    equipmentRow(406,"Laser range",true,laserState(pod),pod.has(GncPod::Range)?green:amber);
+    bool pitot=pod.pitotSeen || pod.has(GncPod::Airspeed);
+    equipmentRow(448,"Pitot airspeed",pitot,pitot?pitotState(pod):"--",pitot && pod.fresh() && pod.diag.airCount==4 && !(pod.diag.airBytes[0]>>6)?green:pitot?amber:muted);
   }else{
     sectionLabel(28,159,"DATA SOURCE");
     settingKey(28,178,358,55,"Cabin sensors",UseLive,live);
@@ -196,12 +285,20 @@ void settingsTap(int x,int y){
     if(x<t.x || x>=t.x+t.w || y<t.y || y>=t.y+t.h)continue;
     targetCount=0;
     if(t.action!=ClearMount)confirmClear=false;
-    if(t.action>=TabDisplay && t.action<=TabSimulator){
+    if(t.action!=ForgetPod)confirmForget=false;
+    if(t.action>=TabDisplay && t.action<=TabPod){
       tab=Tab(t.action-TabDisplay);
       if(tab!=AlignmentTab && gesture!=Idle){gesture=Idle;alignmentNote="Nose alignment cancelled.";}
       return;
     }
     switch(t.action){
+      case PairFirst:case PairSecond:case PairThird:
+        podStorageError=!selectPod(displayedPods[t.action-PairFirst].id);break;
+      case ForgetPod:
+        if(confirmForget){podStorageError=!selectPod("");confirmForget=false;}
+        else confirmForget=true;
+        break;
+      case CancelForget:break;
       case DoneAction: page=Instrument;if(gesture!=Idle)alignmentNote="Nose alignment cancelled.";gesture=Idle;break;
       case Dimmer: case Brighter:{
         unsigned next=constrain(int(brightness)+(t.action==Dimmer?-10:10),10,100);
@@ -221,8 +318,7 @@ void settingsTap(int x,int y){
         if(confirmClear){mount=Mount{};gesture=Idle;confirmClear=false;alignmentNote="Factory sensor axes restored.";storeMount();}
         else confirmClear=true;
         break;
-      case GroupImu:case GroupAir:case GroupCompass:sensorGroup=t.action-GroupImu;break;
-      case FlightEquipment:case AuxEquipment:showAux=t.action==AuxEquipment;break;
+      case GroupImu:case GroupAir:case GroupCompass:case GroupPod:sensorGroup=t.action-GroupImu;break;
       case SaveCompass:requestCompassSave();break;
       case ToggleCsv:csv=!csv;if(csv)Serial.println("CSV,ms,ax,ay,az,gx,gy,gz,mx,my,mz,hPa,ALS");break;
       case UseLive:case UseSim:live=t.action==UseLive;alerts=PanelAlerts{};break;

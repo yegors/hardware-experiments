@@ -2,6 +2,29 @@
 #include "Mount.h"
 #include <stdint.h>
 
+struct LaserHeight {
+  double feet=NAN;
+  bool marked=false;
+  bool tiltLimited=false;
+  bool closer=false;
+};
+
+// Belly-mounted beam along aircraft down. The vertical component gives height
+// above the struck surface, assuming the terrain is locally level.
+inline double laserDownFraction(double bankDeg,double pitchDeg){
+  constexpr double radians=0.017453292519943295;
+  return cos(bankDeg*radians)*cos(pitchDeg*radians);
+}
+inline bool laserTiltLimited(double down){
+  return down<=0.7071067811865476; // cos(45 degrees off vertical), inclusive
+}
+inline LaserHeight projectLaserRange(double metres,double down){
+  if(!isfinite(metres) || metres<0 || !isfinite(down))return {};
+  if(laserTiltLimited(down))return {NAN,false,true};
+  double rangeFt=metres/0.3048, heightFt=rangeFt*down;
+  return {heightFt,rangeFt-heightFt>50.0,false};
+}
+
 // Least-squares slope of the recent pressure-altitude samples (feet/minute).
 struct PressureTrend {
   struct Sample { uint32_t ms; float ft; };
